@@ -1,4 +1,10 @@
 .vscode/**
 .vscode-test/**
+.github/**
 .gitignore
 vsc-extension-quickstart.md
+out/src/test/**
+src/**
+tsconfig.json
+tests/**
+*.vsix

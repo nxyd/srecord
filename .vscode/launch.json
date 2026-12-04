@@ -15,7 +15,7 @@
             ],
             "stopOnEntry": false,
             "sourceMaps": true,
-            "outFiles": [ "${workspaceRoot}/out/src/**/*.js" ],
+            "outFiles": [ "${workspaceFolder}/out/src/**/*.js" ],
             "preLaunchTask": "TypeScript Compile"
         }
     ]
