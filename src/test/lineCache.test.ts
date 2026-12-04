@@ -63,7 +63,7 @@ const CORPUS: string[] = [
     DATA.substr(0, DATA.length - 6),               // broken: truncated
     DATA + '  ',                                   // broken: trailing junk
     INVALID, 'S1', 'S', 'S10D', 'HELLO WORLD', '',
-    '   ',                                         // empty for the parser, not for a file
+    '   ',                                         // whitespace only: no record, no exemption
     build(0x01, 0x0000, bytes(249, 0x00)),         // the widest S1 record there is
     build(0x03, 0x00000000, bytes(252, 0x00))      // the widest S3 record there is
 ];
@@ -91,6 +91,7 @@ function state(cache: SRecordLineCache) {
         lines,
         size: cache.size,
         numInvalid: cache.numInvalid,
+        numBroken: cache.numBroken,
         startAddress: cache.startAddress
     };
 }
@@ -110,7 +111,13 @@ function assertMatchesFreshParse(cache: SRecordLineCache, label: string) {
         const expected = new SRecordLine(text);
         const where = `${label}, line ${i}: "${text}"`;
 
-        assert.strictEqual(cache.isInvalidAt(i), expected.isInvalid(), `${where} (isInvalid)`);
+        // The one answer the cache is allowed to differ on: a line holding nothing is no
+        // record, yet the document does not report its last line when that line is empty,
+        // because that is the line a trailing line break leaves behind. Every other line
+        // has to answer exactly what a fresh parse answers.
+        const exemptLastEmpty = i === cache.length - 1 && text.length === 0;
+        assert.strictEqual(cache.isInvalidAt(i), exemptLastEmpty ? false : expected.isInvalid(),
+            `${where} (isInvalid)`);
         assert.strictEqual(cache.isBrokenAt(i), expected.isBroken(), `${where} (isBroken)`);
         assert.strictEqual(cache.isDataAt(i), expected.isData(), `${where} (isData)`);
         assert.strictEqual(cache.isStartAddressAt(i), expected.isStartAddress(),
@@ -232,6 +239,88 @@ describe('SRecordLineCache: full rebuild', () => {
 
     it('answers for every line of a corpus what a fresh parse answers', () => {
         assertMatchesFreshParse(new SRecordLineCache(CORPUS), 'corpus');
+    });
+});
+
+describe('SRecordLineCache: an empty line is exempt only as the last line', () => {
+    const file = [DATA, '', DATA2, ''];
+
+    it('reports an empty line inside the file and spares only the one at the end', () => {
+        const cache = new SRecordLineCache(file);
+        assert.strictEqual(cache.isInvalidAt(0), false, 'a legal record is not reported');
+        assert.strictEqual(cache.isInvalidAt(1), true, 'a blank line between records is reported');
+        assert.strictEqual(cache.isInvalidAt(2), false, 'a legal record is not reported');
+        assert.strictEqual(cache.isInvalidAt(3), false,
+            'the empty line a trailing line break leaves is not reported');
+        assert.strictEqual(cache.numInvalid, 1, 'and the total has to say one');
+    });
+
+    it('counts exactly the lines it reports', () => {
+        // The aggregate and the per line answer are the same rule or the status bar and
+        // the squiggles drift apart, so both are checked against each other.
+        const shapes = [file, ['', DATA, ''], ['', ''], [''], [DATA, ''],
+            [INVALID, '', ''], [DATA], ['', '']];
+        for (const texts of shapes) {
+            const cache = new SRecordLineCache(texts);
+            let marked = 0;
+            for (let i = 0; i < cache.length; i++) {
+                if (cache.isInvalidAt(i)) {
+                    marked++;
+                }
+            }
+            assert.strictEqual(cache.numInvalid, marked,
+                `the total and the markers disagree for ${JSON.stringify(texts)}`);
+        }
+    });
+
+    it('loses the exemption when a line appears below the empty one', () => {
+        const cache = new SRecordLineCache(file);
+        assert.strictEqual(cache.isInvalidAt(3), false, 'exempt while it is the last line');
+
+        const applied = cache.applyChange({
+            startLine: 3, startChar: 0, endLine: 3, endChar: 0, text: '\n' + DATA
+        });
+        assert.ok(applied, 'the change must be accepted');
+
+        assert.strictEqual(cache.length, 5);
+        assert.strictEqual(cache.isInvalidAt(3), true, 'the same line sits inside the file now');
+        assert.strictEqual(cache.numInvalid, 2, 'both blank lines are reported');
+        // The whole point of deriving the exemption on read: nothing below had to be
+        // parsed again for the line above to change its answer.
+        assert.deepStrictEqual(state(cache), snapshot([DATA, '', DATA2, '', DATA]));
+    });
+
+    it('gives the exemption back when the line below it is deleted again', () => {
+        const cache = new SRecordLineCache([DATA, '', DATA2, '', DATA]);
+        assert.strictEqual(cache.isInvalidAt(3), true, 'inside the file, so reported');
+
+        // From the start of the empty line to the end of the line below it: that removes
+        // the line break as well, which is what makes the empty line the last one again.
+        const applied = cache.applyChange({
+            startLine: 3, startChar: 0, endLine: 4, endChar: DATA.length, text: ''
+        });
+        assert.ok(applied, 'the change must be accepted');
+
+        assert.strictEqual(cache.isInvalidAt(3), false, 'it is the last line again');
+        assert.strictEqual(cache.numInvalid, 1);
+        assert.deepStrictEqual(state(cache), snapshot([DATA, '', DATA2, '']));
+    });
+
+    it('keeps a file whose whole content is one line break clean', () => {
+        // The shape that must never show an error: an empty editor, or a file holding a
+        // single line break.
+        const cache = new SRecordLineCache(['']);
+        assert.strictEqual(cache.isInvalidAt(0), false);
+        assert.strictEqual(cache.numInvalid, 0);
+    });
+
+    it('keeps reporting a blank line that only looks like the last one', () => {
+        // Two line breaks at the end: one empty line is the document's last, the other
+        // one is inside the file, and the format stops reading there.
+        const cache = new SRecordLineCache([DATA, '', '']);
+        assert.strictEqual(cache.isInvalidAt(1), true, 'the first blank line is inside the file');
+        assert.strictEqual(cache.isInvalidAt(2), false, 'the last one is exempt');
+        assert.strictEqual(cache.numInvalid, 1);
     });
 });
 

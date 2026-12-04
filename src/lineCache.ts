@@ -23,6 +23,8 @@ export interface AppliedChange {
 }
 
 // What a line is made of, as bits, so that a line costs one byte instead of one object.
+// Set for every line that is no record, an empty line included: whether such a line is
+// reported depends on where it sits, which is decided when it is read, see isInvalidAt.
 const FLAG_INVALID = 1;
 const FLAG_BROKEN = 2;
 const FLAG_DATA = 4;
@@ -74,6 +76,7 @@ export class SRecordLineCache {
 
     private _size: number = 0;
     private _numInvalid: number = 0;
+    private _numBroken: number = 0;
     private _startAddress: number = -1;
     // Index of the line the start address was taken from. The last S7/S8/S9 record of
     // the file wins, which is what a forward scan produces.
@@ -95,6 +98,7 @@ export class SRecordLineCache {
         this._addresses = new Int32Array(count);
         this._size = 0;
         this._numInvalid = 0;
+        this._numBroken = 0;
         this._startAddress = -1;
         this._startAddressLine = -1;
 
@@ -118,8 +122,30 @@ export class SRecordLineCache {
         return this._size;
     }
 
+    /**
+     * The number of lines to be reported, which is what the status bar shows. What is
+     * kept up to date incrementally is the raw count, an empty line counted like any
+     * other line that is no record; the exemption of the document's last line is taken
+     * off here, so the incremental bookkeeping never has to notice a line moving.
+     */
     public get numInvalid(): number {
+        const last = this._flags.length - 1;
+        if (last >= 0 && (this._flags[last]! & FLAG_INVALID) !== 0 &&
+            this._texts[last]!.length === 0) {
+            return this._numInvalid - 1;
+        }
         return this._numInvalid;
+    }
+
+    /**
+     * Lines that are a readable record which does not add up: a checksum that misses, a
+     * length that contradicts its own count, junk behind the record. They get a marker
+     * like any other defect and the repair command can take them, but they are not
+     * counted as invalid - what the status bar answers is how many lines cannot be a
+     * record at all.
+     */
+    public get numBroken(): number {
+        return this._numBroken;
     }
 
     /** Start address of the last S7/S8/S9 record, or -1 when there is none. */
@@ -150,8 +176,22 @@ export class SRecordLineCache {
         return this._texts[index];
     }
 
+    /**
+     * Whether this line is to be reported. An empty line is a line that is no record,
+     * so it is invalid like any other - everywhere except at the very end of the
+     * document, where a file that ends with a line break leaves the editor an empty
+     * line which the format tolerates. The answer is worked out from the text on read
+     * instead of being stored, so appending a line moves the exemption by itself and
+     * no line has to be parsed again because of it.
+     */
     public isInvalidAt(index: number): boolean {
-        return this._flagAt(index, FLAG_INVALID);
+        if (!this._flagAt(index, FLAG_INVALID)) {
+            return false;
+        }
+        if (index === this._flags.length - 1 && this._texts[index]!.length === 0) {
+            return false;
+        }
+        return true;
     }
 
     public isBrokenAt(index: number): boolean {
@@ -240,6 +280,7 @@ export class SRecordLineCache {
 
         let addedSize = 0;
         let addedInvalid = 0;
+        let addedBroken = 0;
         let introducesStartAddress = false;
 
         for (let i = 0; i < count; i++) {
@@ -268,6 +309,9 @@ export class SRecordLineCache {
             if (flagsOfLine & FLAG_INVALID) {
                 addedInvalid++;
             }
+            if (flagsOfLine & FLAG_BROKEN) {
+                addedBroken++;
+            }
             if (flagsOfLine & FLAG_START_ADDRESS) {
                 introducesStartAddress = true;
             }
@@ -277,6 +321,9 @@ export class SRecordLineCache {
             this._size -= this._sizes[i]!;
             if (this._flags[i]! & FLAG_INVALID) {
                 this._numInvalid--;
+            }
+            if (this._flags[i]! & FLAG_BROKEN) {
+                this._numBroken--;
             }
         }
 
@@ -299,6 +346,7 @@ export class SRecordLineCache {
 
         this._size += addedSize;
         this._numInvalid += addedInvalid;
+        this._numBroken += addedBroken;
 
         if (this._startAddressLine >= startLine && this._startAddressLine <= endLine) {
             // The record the start address came from is gone or was rewritten.
@@ -383,6 +431,9 @@ export class SRecordLineCache {
         this._size += this._sizes[index]!;
         if (flags & FLAG_INVALID) {
             this._numInvalid++;
+        }
+        if (flags & FLAG_BROKEN) {
+            this._numBroken++;
         }
     }
 

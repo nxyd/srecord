@@ -5,7 +5,23 @@ import { SRecordLine } from './srecLine';
 
 const S19_LANGUAGE_ID = 's19';
 
-const INVALID_LINE_MESSAGE = 'Invalid S-record line';
+// What the Problems panel shows as the origin of a marker. The messages say what is
+// wrong with the line and stay short, so the source is what tells them apart from
+// another extension's output on the same file.
+const DIAGNOSTIC_SOURCE = 'srecord';
+
+/**
+ * Two markers no reader can tell apart. A Diagnostic cannot be modified in place, so an
+ * existing one is kept only when it says exactly what the new one would say: a field
+ * range can move inside a line that kept its length, and a record can turn from a
+ * warning into an error without the line changing length at all.
+ */
+function sameMarker(a: vscode.Diagnostic, b: vscode.Diagnostic): boolean {
+    return a.range.start.character === b.range.start.character &&
+        a.range.end.character === b.range.end.character &&
+        a.message === b.message &&
+        a.severity === b.severity;
+}
 
 export class SRecordDocument {
     private _statusBarItem: vscode.StatusBarItem;
@@ -24,13 +40,14 @@ export class SRecordDocument {
     private _cachedUri: string | undefined;
     private _cachedVersion: number | undefined;
 
-    // The diagnostics currently held, one entry per line that is invalid. Sparse on
-    // purpose: the objects are never modified after creation (vscode.Position is read
-    // only, assigning to it throws in the extension host), so a change that moves lines
-    // around rebuilds the entries instead of shifting their ranges. Keeping a slot per
-    // line was measured in the extension host at 2.13 ms for one newline in a 100000
-    // line file that had a single invalid record, because that array was as long as the
-    // file and was reallocated by every structural edit.
+    // The diagnostics currently held, one entry per line that has something wrong with
+    // it, error or warning. Sparse on purpose: the objects are never modified after
+    // creation (vscode.Position is read only, assigning to it throws in the extension
+    // host), so a change that moves lines around rebuilds the entries instead of
+    // shifting their ranges. Keeping a slot per line was measured in the extension host
+    // at 2.13 ms for one newline in a 100000 line file that had a single invalid record,
+    // because that array was as long as the file and was reallocated by every structural
+    // edit.
     private _diagByLine: Map<number, vscode.Diagnostic> = new Map();
     private _diagnosticsDirty: boolean = false;
 
@@ -267,6 +284,35 @@ export class SRecordDocument {
         return true;
     }
 
+    /**
+     * The marker for one line, or undefined when nothing is wrong with it.
+     *
+     * What to say and which characters to point at belongs to the parser
+     * (SRecordLine.issue); this turns it into a range of the right line, clamped to the
+     * line that is really on screen, and picks the severity: an error for a line that is
+     * not a sound record, a warning for characters trailing a record that is sound.
+     */
+    private _markerFor(text: string, lineRange: vscode.Range): vscode.Diagnostic | undefined {
+        const issue = new SRecordLine(text).issue();
+        if (issue === undefined) {
+            return undefined;
+        }
+        const lineEnd = lineRange.end.character;
+        // A line that holds nothing has no character to point at, and an empty range is
+        // drawn as nothing at all: the report would live in the Problems panel only. The
+        // line break behind the line is then the one thing on screen that is the defect,
+        // so the marker is let grow that far instead of collapsing to zero width.
+        const reportedEnd = (text.length === 0 && issue.start === issue.end) ? lineEnd + 1 :
+            Math.min(issue.end, lineEnd);
+        const marker = new vscode.Diagnostic(
+            new vscode.Range(lineRange.start.line, Math.min(issue.start, lineEnd),
+                lineRange.start.line, reportedEnd),
+            issue.message,
+            issue.warning ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error);
+        marker.source = DIAGNOSTIC_SOURCE;
+        return marker;
+    }
+
     private _rebuildDiagnostics(doc: vscode.TextDocument) {
         const previous = this._diagByLine;
         const next: Map<number, vscode.Diagnostic> = new Map();
@@ -274,22 +320,25 @@ export class SRecordDocument {
         // published list really differs from the one already on screen.
         let replaced = 0;
 
-        // The aggregate already knows the common answer: a file without a single
-        // invalid record needs neither a scan nor any storage for markers.
-        if (this._cache.numInvalid > 0) {
+        // The aggregates already know the common answer: a file whose records all add
+        // up needs neither a scan of its lines nor any storage for markers.
+        if (this._cache.numInvalid + this._cache.numBroken > 0) {
             for (let i = 0; i < doc.lineCount; i++) {
-                if (!this._cache.isInvalidAt(i)) {
+                if (!this._cache.isInvalidAt(i) && !this._cache.isBrokenAt(i)) {
                     continue;
                 }
-                const range = doc.lineAt(i).range;
+                const line = doc.lineAt(i);
+                const marker = this._markerFor(line.text, line.range);
+                if (marker === undefined) {
+                    continue;
+                }
                 const known = previous.get(i);
-                if (known !== undefined && known.range.end.character === range.end.character) {
-                    // Same line, same length: exactly the range it already described.
+                if (known !== undefined && sameMarker(known, marker)) {
+                    // Nothing a reader could see changed on this line: keep the object,
+                    // which is what leaves an unchanged file unpublished.
                     next.set(i, known);
                 } else {
-                    next.set(i, new vscode.Diagnostic(range,
-                        INVALID_LINE_MESSAGE,
-                        vscode.DiagnosticSeverity.Error));
+                    next.set(i, marker);
                     replaced++;
                 }
             }
@@ -307,8 +356,12 @@ export class SRecordDocument {
     // Updates the entry of one line whose content changed but whose number did not.
     private _refreshDiagnosticSlot(doc: vscode.TextDocument, index: number) {
         const current = this._diagByLine.get(index);
+        const line = doc.lineAt(index);
+        const marker = (this._cache.isInvalidAt(index) || this._cache.isBrokenAt(index))
+            ? this._markerFor(line.text, line.range)
+            : undefined;
 
-        if (!this._cache.isInvalidAt(index)) {
+        if (marker === undefined) {
             if (current !== undefined) {
                 this._diagByLine.delete(index);
                 this._diagnosticsDirty = true;
@@ -316,16 +369,14 @@ export class SRecordDocument {
             return;
         }
 
-        const range = doc.lineAt(index).range;
-        // The line number of this entry cannot have changed here, so the length is all
-        // there is to compare: an unchanged length means the squiggle stays put.
-        if (current !== undefined && current.range.end.character === range.end.character) {
+        // The line number of this entry cannot have changed here, so the marker itself
+        // is all there is to compare: the same message over the same characters means
+        // the squiggle stays exactly where it was.
+        if (current !== undefined && sameMarker(current, marker)) {
             return;
         }
 
-        this._diagByLine.set(index, new vscode.Diagnostic(range,
-            INVALID_LINE_MESSAGE,
-            vscode.DiagnosticSeverity.Error));
+        this._diagByLine.set(index, marker);
         this._diagnosticsDirty = true;
     }
 
@@ -357,11 +408,18 @@ export class SRecordDocument {
      */
     private _refreshMarkers(doc: vscode.TextDocument) {
         const diagnostics: vscode.Diagnostic[] = [];
+        const last = doc.lineCount - 1;
         for (let i = 0; i < doc.lineCount; i++) {
-            if (new SRecordLine(doc.lineAt(i).text).isInvalid()) {
-                diagnostics.push(new vscode.Diagnostic(doc.lineAt(i).range,
-                    INVALID_LINE_MESSAGE,
-                    vscode.DiagnosticSeverity.Error));
+            const text = doc.lineAt(i).text;
+            if (i === last && text.length === 0) {
+                // The empty line a trailing line break shows the editor, which is the
+                // one line that is no record the format accepts. The cached document
+                // gets the same rule from SRecordLineCache.isInvalidAt.
+                continue;
+            }
+            const marker = this._markerFor(text, doc.lineAt(i).range);
+            if (marker !== undefined) {
+                diagnostics.push(marker);
             }
         }
 

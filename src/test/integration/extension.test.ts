@@ -18,6 +18,8 @@ const LEGAL_S5 = 'S50500000001F9';
 const LEGAL_S0 = 'S007000043445233EC';
 const LEGAL_S9 = 'S9030000FC';
 const INVALID = 'JUNKLINE';
+// A whole record with two surplus characters behind it: the only defect reported as a warning.
+const TRAILING = LEGAL_S0 + '00';
 
 // A legal S1 record with four data bytes at a sequential address, used to build files
 // big enough for a full re-parse to be measurable.
@@ -51,6 +53,23 @@ async function waitUntil(predicate: () => boolean, timeoutMs: number, what: stri
         await new Promise<void>((resolve) => setTimeout(resolve, 50));
     }
     assert.ok(false, `Timed out waiting for: ${what}`);
+}
+
+// The same as waitUntil, but it hands back the batch of diagnostics that satisfied the
+// condition. A test that waits for one batch and then reads the diagnostics again asks a
+// second question and can be answered with a later batch, which is how a test comes to
+// fail once in a while over a marker that is really there.
+async function waitDiagnostics(uri: vscode.Uri, accept: (found: vscode.Diagnostic[]) => boolean,
+    timeoutMs: number, what: string): Promise<vscode.Diagnostic[]> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const found = vscode.languages.getDiagnostics(uri);
+        if (accept(found)) {
+            return found;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out waiting for: ${what}`);
 }
 
 async function closeAllEditors(): Promise<void> {
@@ -138,31 +157,214 @@ suite('srecord integration tests (real VS Code instance)', function (): void {
         const doc = await vscode.workspace.openTextDocument(uri);
         await vscode.window.showTextDocument(doc);
 
-        await waitUntil(() => vscode.languages.getDiagnostics(uri).length > 0, 5000, 'the invalid line produces a diagnostic');
-
-        const diags = vscode.languages.getDiagnostics(uri);
+        const diags = await waitDiagnostics(uri, (found) => found.length === 1, 5000,
+            'the invalid line produces its one diagnostic');
         assert.strictEqual(diags.length, 1, 'only one line is invalid, so there should be exactly 1 diagnostic');
         assert.strictEqual(diags[0].range.start.line, 1, 'the diagnostic should land on the JUNKLINE row');
         assert.strictEqual(diags[0].severity, vscode.DiagnosticSeverity.Error);
+        assert.strictEqual(diags[0].message, 'does not start with S',
+            'the report says what is wrong with the line');
+        assert.strictEqual(diags[0].range.start.character, 0,
+            'the squiggle starts at the character that should have been the start code');
+        assert.strictEqual(diags[0].range.end.character, 1,
+            'and stops there: a line that is no record is not underlined over everything');
+        assert.strictEqual(diags[0].source, 'srecord',
+            'the Problems panel says where the report comes from');
 
         // An invalid line is never rewritten automatically
         assert.strictEqual(doc.lineAt(1).text, INVALID);
     });
 
-    test('a lowercase file: only the genuinely invalid line is reported', async function (): Promise<void> {
+    test('a defect that has two severities: the error keeps its own colour', async function (): Promise<void> {
+        // Characters after a complete record are the only thing this extension reports as
+        // a warning: the record itself is sound, so the line can be repaired without
+        // touching one of its bytes. Everything else that is not a sound record is an
+        // error. Both kinds have to survive in one file without blending into each other.
+        const file = writeTmpFile('severity.s19', [LEGAL_S0, TRAILING, LEGAL_S9]);
+        const uri = vscode.Uri.file(file);
+        const doc = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(doc);
+
+        const diags = await waitDiagnostics(uri, (found) => found.length === 1, 5000,
+            'the trailing characters are reported');
+        assert.strictEqual(diags[0].severity, vscode.DiagnosticSeverity.Warning,
+            'characters after a whole record are a warning, not an error');
+        assert.strictEqual(diags[0].message, 'characters after the record are not part of it');
+        assert.strictEqual(diags[0].range.start.character, LEGAL_S0.length,
+            'the squiggle starts where the record stops');
+        assert.strictEqual(diags[0].range.end.character, TRAILING.length,
+            'and covers the surplus characters only');
+
+        // A warning is not an invalid line, so it adds nothing to the count the status
+        // bar shows. That count belongs to SRecordLineCache.numInvalid and is pinned by
+        // the differential tests in src/test/lineCache.test.ts: the bar itself is an item
+        // the extension created, which this API level gives no way to read back here.
+
+        // Now put a real error above it. The warning may not pull the error down to its
+        // severity, and the error may not push the warning up to Error.
+        assert.ok(await editor.edit((builder) => {
+            builder.insert(new vscode.Position(0, 0), INVALID + '\n');
+        }), 'the edit should apply');
+        // Two markers is not enough to wait for: the moment after the insert, both of
+        // them can still carry their pre-edit line numbers. Wait for the pair that
+        // describes the file as it stands now, and keep the batch that answered: reading
+        // the diagnostics a second time here would be a later answer to this question.
+        const pair = await waitDiagnostics(uri, (found) => found.length === 2 &&
+            found.some((d) => d.range.start.line === 0) &&
+            found.some((d) => d.range.start.line === 2), 5000,
+            'the two lines are reported where they now are');
+
+        const byLine = new Map<number, vscode.Diagnostic>();
+        for (const d of pair) { byLine.set(d.range.start.line, d); }
+        assert.strictEqual(byLine.get(0)!.severity, vscode.DiagnosticSeverity.Error,
+            'a line that is no record is an error');
+        assert.strictEqual(byLine.get(0)!.message, 'does not start with S');
+        assert.strictEqual(byLine.get(2)!.severity, vscode.DiagnosticSeverity.Warning,
+            'the warning stays a warning after being moved down by one line');
+        assert.strictEqual(byLine.get(2)!.range.start.character, LEGAL_S0.length,
+            'and its squiggle still covers just the surplus characters');
+
+        // The warning is repairable and the error is not: only the surplus characters go.
+        await vscode.commands.executeCommand('SRecord.Repair');
+        await waitUntil(() => doc.lineAt(2).text === LEGAL_S0, 5000,
+            'the surplus characters are stripped from the warning line');
+        assert.strictEqual(doc.lineAt(0).text, INVALID, 'the error line is left alone');
+
+        // The other side of the split, in the same test on purpose: a line whose record
+        // does not add up is a defect the file cannot be trusted with, and it has to be
+        // reported as an error even though it sits next to one that is only a warning.
+        // Both kinds in one file is what makes this a test of the choice and not of one
+        // severity that happens to be the only one on screen.
+        const secondFile = writeTmpFile('severity-two.s19', [BROKEN, INVALID, LEGAL_S9]);
+        const secondUri = vscode.Uri.file(secondFile);
+        const secondDoc = await vscode.workspace.openTextDocument(secondUri);
+        await vscode.window.showTextDocument(secondDoc);
+        const secondPair = await waitDiagnostics(secondUri, (found) => found.length === 2 &&
+            found.some((d) => d.range.start.line === 0) &&
+            found.some((d) => d.range.start.line === 1), 5000,
+            'both defects of the second file are reported');
+
+        const second = new Map<number, vscode.Diagnostic>();
+        for (const d of secondPair) { second.set(d.range.start.line, d); }
+        assert.strictEqual(second.get(0)!.severity, vscode.DiagnosticSeverity.Error,
+            'a record whose checksum does not add up is reported as an error');
+        assert.strictEqual(second.get(0)!.message, 'checksum does not match the record');
+        assert.strictEqual(second.get(0)!.range.start.character, BROKEN.length - 2,
+            'the squiggle covers the two checksum characters that are the trouble');
+        assert.strictEqual(second.get(0)!.range.end.character, BROKEN.length);
+        assert.strictEqual(second.get(1)!.severity, vscode.DiagnosticSeverity.Error,
+            'a line that is no record is reported as an error in the same breath');
+    });
+
+    test('a lowercase file: every record is reported, and the repair writes it in uppercase', async function (): Promise<void> {
         const file = writeTmpFile('lower.s19',
             [LEGAL_S0.toLowerCase(), INVALID, LEGAL_S9.toLowerCase()]);
         const uri = vscode.Uri.file(file);
         const doc = await vscode.workspace.openTextDocument(uri);
         await vscode.window.showTextDocument(doc);
 
-        // Waiting for exactly one diagnostic proves the parse really ran: the two
-        // lowercase records must contribute nothing to the Problems panel.
-        await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 1, 5000,
-            'the JUNK line is the only diagnostic of a lowercase file');
-        assert.strictEqual(vscode.languages.getDiagnostics(uri)[0].range.start.line, 1,
-            'the single diagnostic must be the JUNK line, not a lowercase record');
+        // Three lines, three reports: both lowercase records carry a lowercase start code,
+        // which GNU binutils refuses for the whole file, and the JUNK line is no record.
+        await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 3, 5000,
+            'both lowercase records and the JUNK line are reported');
+        const lines = vscode.languages.getDiagnostics(uri).map((d) => d.range.start.line);
+        assert.deepStrictEqual(lines, [0, 1, 2], 'one report per line, in line order');
         assert.strictEqual(doc.lineAt(0).text, LEGAL_S0.toLowerCase());
+
+        // The repair takes the two lowercase records and leaves the JUNK line untouched.
+        await vscode.commands.executeCommand('SRecord.Repair');
+        await waitUntil(() => doc.lineAt(0).text === LEGAL_S0, 5000,
+            'the repair writes the records back in uppercase');
+        assert.strictEqual(doc.lineAt(2).text, LEGAL_S9, 'the last record is uppercase as well');
+        assert.strictEqual(doc.lineAt(1).text, INVALID, 'a line that is no record is never rewritten');
+    });
+
+    test('a blank line: reported inside the file, spared as the document last line', async function (): Promise<void> {
+        // A file that ends with a line break, which is how well formed text files are
+        // written: the editor shows one empty line after the last record and the format
+        // accepts exactly that one. Anywhere else a blank line is not a record.
+        const file = path.join(tmpDir, 'blank-lines.s19');
+        fs.writeFileSync(file, [LEGAL_S0, LEGAL_S9].join('\n') + '\n', 'ascii');
+        const uri = vscode.Uri.file(file);
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(doc);
+        await waitUntil(() => vscode.window.activeTextEditor !== undefined, 5000, 'the editor is active');
+
+        const editor = vscode.window.activeTextEditor!;
+        assert.strictEqual(doc.lineCount, 3, 'the trailing line break leaves one empty line behind');
+        assert.strictEqual(doc.lineAt(2).text, '', 'and that line holds nothing');
+
+        // Waiting for nothing would pass even if the extension never looked at this
+        // document, so put an error in first and wait for its marker.
+        await editor.edit((builder) => builder.insert(new vscode.Position(0, 0), INVALID + '\n'));
+        await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 1, 5000,
+            'the junk line is reported, so this document is really parsed');
+
+        // Take it away: what is left is the exempt empty line, and nothing is reported.
+        await editor.edit((builder) => builder.delete(new vscode.Range(0, 0, 1, 0)));
+        await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 0, 5000,
+            'a file whose only line that is no record is its last one stays clean');
+
+        // The same line moved inside the file is a different answer.
+        await editor.edit((builder) => builder.insert(new vscode.Position(1, 0), '\n'));
+        await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 1, 5000,
+            'a blank line between two records is reported');
+        const diags = vscode.languages.getDiagnostics(uri);
+        assert.strictEqual(diags[0].range.start.line, 1, 'the marker belongs on the blank line');
+        assert.strictEqual(doc.lineAt(1).text, '', 'which is the line the diagnostic names');
+        assert.strictEqual(diags[0].message, 'no record on this line',
+            'a line that holds nothing is named for that and nothing beyond it');
+        // A line with nothing on it has no character to underline, and an empty range is
+        // drawn as nothing: the marker has to reach past the line break or the file shows
+        // a defect nobody can see without opening the Problems panel.
+        assert.strictEqual(diags[0].range.start.character, 0);
+        assert.ok(diags[0].range.end.character > diags[0].range.start.character,
+            'a marker over zero characters is drawn as no marker at all, so it must not ' +
+            `be empty: ${diags[0].range.start.character}..${diags[0].range.end.character}`);
+
+        // A blank line is never rewritten on its own account.
+        assert.strictEqual(doc.lineAt(1).text, '', 'the blank line is still blank');
+
+        // Take it out of the middle again: the file is clean now, which is what the
+        // check below starts from.
+        await editor.edit((builder) => builder.delete(new vscode.Range(1, 0, 2, 0)));
+        await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 0, 5000,
+            'with the blank line gone the file is clean again');
+
+        // The exemption is written twice on purpose: the document with the focus answers
+        // from the parse cache, a document in the background is scanned again instead of
+        // being kept a second parse (SRecordDocument._refreshMarkers). The second copy of the
+        // rule needs its own proof, so hand the focus away and edit this file from behind.
+        const otherFile = path.join(tmpDir, 'blank-lines-other.s19');
+        fs.writeFileSync(otherFile, [LEGAL_S0, LEGAL_S9].join('\n'), 'ascii');
+        const otherDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(otherFile));
+        await vscode.window.showTextDocument(otherDoc);
+        await waitUntil(() => (vscode.window.activeTextEditor
+            ? vscode.window.activeTextEditor.document.uri.toString() === otherDoc.uri.toString()
+            : false), 5000, 'the other file has the focus');
+
+        // One more line break at the end: of the two empty lines that leaves behind, the
+        // upper one is inside the file and the lower one is the document's last.
+        const linesBefore = doc.lineCount;
+        const grow = new vscode.WorkspaceEdit();
+        grow.insert(uri, new vscode.Position(linesBefore - 1, 0), '\n');
+        assert.ok(await vscode.workspace.applyEdit(grow), 'the edit from behind should apply');
+        const hiddenPair = await waitDiagnostics(uri, (found) => found.length === 1 &&
+            found[0].range.start.line === linesBefore - 1, 5000,
+            'an empty line that stopped being the last one is reported while hidden');
+        const hiddenMarker = hiddenPair[0];
+        assert.ok(hiddenMarker.range.end.character > hiddenMarker.range.start.character,
+            'the scan of a background document must give the empty line a marker that is ' +
+            `drawn too: ${hiddenMarker.range.start.character}..${hiddenMarker.range.end.character}`);
+
+        // And back to one trailing line break: a scan may not leave the marker behind.
+        const shrink = new vscode.WorkspaceEdit();
+        shrink.delete(uri, new vscode.Range(linesBefore - 1, 0, linesBefore, 0));
+        assert.ok(await vscode.workspace.applyEdit(shrink), 'the second edit should apply');
+        await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 0, 5000,
+            'a hidden document spares its last empty line too');
+
+        await closeAllEditors();
     });
 
     test('repairOnSave=true: a real save fixes the file and repairs it only once', async function (): Promise<void> {
@@ -180,7 +382,11 @@ suite('srecord integration tests (real VS Code instance)', function (): void {
 
             await doc.save();
 
-            await waitUntil(() => readLines(file)[0] === BROKEN_REPAIRED, 5000, 'the on-disk content is repaired after saving');
+            // The repair lands in two steps: the file on disk changes, then the extension saves
+            // the document a second time to clear its dirty flag. Waiting for only the first
+            // half and reading `isDirty` afterwards is a race the test would lose at will.
+            await waitUntil(() => readLines(file)[0] === BROKEN_REPAIRED && !doc.isDirty, 5000,
+                'the repaired file is on disk and the document is saved again');
 
             const onDisk = readLines(file);
             assert.strictEqual(onDisk[0], BROKEN_REPAIRED);
@@ -571,7 +777,11 @@ suite('srecord integration tests (real VS Code instance)', function (): void {
         try {
             for (let round = 0; round < EDITS; round++) {
                 assert.ok(await editor.edit((builder) => {
-                    builder.insert(new vscode.Position(0, 0), '\n');
+                    // A record, not an empty line: a blank line inserted inside the file
+                    // is itself reported now, which would make this one invalid line
+                    // into two and defeat what the round is measuring. The blank line
+                    // case has its own test.
+                    builder.insert(new vscode.Position(0, 0), legalS1(0) + '\n');
                 }), `structural edit ${round} should apply`);
                 const expected = invalidLine + round + 1;
                 await waitUntil(() => {
@@ -593,35 +803,37 @@ suite('srecord integration tests (real VS Code instance)', function (): void {
             invalidLine + EDITS, 'the marker must still sit on the invalid line');
     });
 
-    test('an invalid line that changes length keeps a squiggle over all of it', async function (): Promise<void> {
-        const file = writeTmpFile('resize.s19', [LEGAL_S0, 'JUNKLINE', LEGAL_S9]);
+    test('a line that changes length keeps its squiggle over the same characters', async function (): Promise<void> {
+        // A line of spaces, whose whole length is the trouble: the marker is as long as
+        // the line, which is what makes this a test of the marker following the text.
+        const file = writeTmpFile('resize.s19', [LEGAL_S0, '    ', LEGAL_S9]);
         const uri = vscode.Uri.file(file);
         const doc = await vscode.workspace.openTextDocument(uri);
         const editor = await vscode.window.showTextDocument(doc);
         await waitUntil(() => vscode.languages.getDiagnostics(uri).length === 1, 5000,
-            'the invalid line is flagged');
-        assert.strictEqual(vscode.languages.getDiagnostics(uri)[0].range.end.character,
-            'JUNKLINE'.length, 'the squiggle covers the whole line to begin with');
+            'the blank line is flagged');
+        assert.strictEqual(vscode.languages.getDiagnostics(uri)[0].range.end.character, 4,
+            'the squiggle covers every character there is to begin with');
 
         // The line keeps its number and grows. Its marker has to be replaced rather
         // than carried over, because a Diagnostic range cannot be modified in place.
         assert.ok(await editor.edit((builder) => {
-            builder.insert(new vscode.Position(1, 'JUNKLINE'.length), 'XX');
+            builder.insert(new vscode.Position(1, 4), '  ');
         }), 'the edit should apply');
         await waitUntil(() => {
             const diags = vscode.languages.getDiagnostics(uri);
-            return diags.length === 1 && diags[0].range.end.character === 'JUNKLINEXX'.length;
+            return diags.length === 1 && diags[0].range.end.character === 6;
         }, 5000, 'the squiggle covers the longer line');
 
         // And it has to shrink the same way, or a shorter line keeps a squiggle past EOL.
         assert.ok(await editor.edit((builder) => {
-            builder.delete(new vscode.Range(1, 'JUNKLINEXX'.length - 2, 1, 'JUNKLINEXX'.length));
+            builder.delete(new vscode.Range(1, 4, 1, 6));
         }), 'the delete should apply');
         await waitUntil(() => {
             const diags = vscode.languages.getDiagnostics(uri);
-            return diags.length === 1 && diags[0].range.end.character === 'JUNKLINE'.length;
+            return diags.length === 1 && diags[0].range.end.character === 4;
         }, 5000, 'the squiggle shrinks back with the line');
-        assert.strictEqual(doc.lineAt(1).text, 'JUNKLINE', 'the line is still no record');
+        assert.strictEqual(doc.lineAt(1).text, '    ', 'the line is still no record');
     });
 
     test('an invalid line sliding into another invalid line does not inherit its squiggle', async function (): Promise<void> {
@@ -643,8 +855,10 @@ suite('srecord integration tests (real VS Code instance)', function (): void {
         await waitUntil(() => {
             const diags = vscode.languages.getDiagnostics(uri);
             return diags.length === 1 && diags[0].range.start.line === 0 &&
-                diags[0].range.end.character === 'JUNKLINE'.length;
-        }, 5000, 'the squiggle covers the whole of the line that moved up');
+                diags[0].range.start.character === 0 &&
+                diags[0].range.end.character === 1 &&
+                diags[0].message === 'does not start with S';
+        }, 5000, 'the squiggle of the line that moved up describes that line');
         assert.strictEqual(doc.lineAt(0).text, 'JUNKLINE', 'the longer line is now the first line');
     });
 
