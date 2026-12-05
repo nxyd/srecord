@@ -10,32 +10,78 @@ This extension is based upon keroc's Intel HEX format extension(https://github.c
 
 ### Color syntax
 
+### Recognised file types
+
+Files with any of these extensions open as S-record files: `.s19`, `.s28`, `.s37`,
+`.s33`, `.s21`, `.sx`, `.srec` and `.mot`. Intel HEX files (`.hex`) use a different
+format and are not covered by this extension.
+
+The hexadecimal fields of a record are read in either case, and a record the repair
+rewrites is written back in uppercase. The start code is not case tolerant: the format has
+an uppercase `S`, and GNU binutils refuses the whole file over a lowercase one
+(`Unexpected character 's' in S-record file`), so such a line is reported and the repair
+writes it with the `S` the format is documented with.
+
 ### Status bar indicators
 
 Adds some information on the status bar:
-* Binary size in bytes ie the total number of bytes in the binary information contained in the file without all the S-record format overhead.
+* Binary size: the total number of data bytes the records declare, without the S-record format overhead. A line that stops early still counts the bytes its byte count declares, which is what the repair fills in. It is shown with a readable unit, for example `1.46 KB`, not as a raw byte count.
 * Address of the cursor location in the binary information. This will only appear if the record type is data and if the cursor is on the data field.
 * The starting execution location.
+* The number of invalid records in the file, shown as `N invalid` next to an error icon. It only appears when at least one record cannot be interpreted.
 
-### File Reparation
+### File repair
 
-Broken srec files can be repaired either automatically on save or by explecitly calling a command.
+Broken srec files can be repaired either automatically on save or by explicitly calling a command.
 
 ![srecord-repair](images/repair.gif)
 
-The reperation process is done record by record and is based on each record header (from startcode to record type).
+The repair process is done record by record and is based on each record header (from startcode to record type).
 This means that at least the header must be correct to repair a record. Then the data will be fitted to the byte count and the checksum will be updated.
+
+Records whose header is unusable, or that contain non hexadecimal characters where a byte is expected, are considered invalid instead of broken: they are left untouched by the repair, so that no plausible looking but wrong data is ever written into the file.
+
+### Invalid records
+
+A line that is not a sound record is underlined and listed in the Problems panel with the
+reason for it, over the characters that reason is about: `does not start with S` over the
+first character, `address is not hexadecimal` over the byte that is not one, `checksum does
+not match the record` over the two checksum characters, and
+`record declares 7 bytes after its count, the line ends after 5` over the last byte the
+record does have. The Problems panel names the reporter as `srecord`, so a report of this
+extension is not mixed up with one from another.
+
+One kind of marker is a warning rather than an error: characters that follow a record which
+is itself complete, because dropping them changes no byte of that record. Nothing else is a
+warning, because nothing else leaves the record intact.
+
+No marker is acted on by itself: a line that cannot be interpreted is never rewritten
+automatically, so no plausible looking but wrong data is written into the file. The
+`N invalid` count on the status bar covers those lines only, so it is never more than the
+markers: a record that is readable but does not add up is marked as well - a checksum that
+fails, or characters trailing a complete record - and the repair command is what deals
+with those.
 
 ## Commands
 
-* `Find`: Find the position of a given address in the file.
-* `Repair`: Repair the opened srec file.
+* `Find`: Find the position of a given address in the file. The address is hexadecimal, with or without the `0x` prefix (`0x1005` and `1005` are the same address).
+* `Repair`: Repair the opened srec file. Records that are already valid are left as they are.
 
 ## Extension Settings
 
 This extension contributes the following settings:
 
 * `srecord.repairOnSave`: tells if a srec file must be repaired when saved (default to false).
+
+## Restricted Mode
+
+Colouring, invalid record markers, the status bar and both commands keep working in
+Restricted Mode, in a folder you have not trusted.
+
+Only `srecord.repairOnSave` waits for trust: its workspace value is ignored while the
+folder is untrusted, so an opened folder cannot make the extension rewrite records on
+every save. Your own user setting is used instead, and everything works normally once you
+trust the folder.
 
 ## Release Notes
 
