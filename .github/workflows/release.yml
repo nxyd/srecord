@@ -1,0 +1,53 @@
+name: Release
+
+# Publishing happens on a version tag, and only there: the version in package.json has to
+# match the tag, and the tests run again before anything is uploaded. Authentication is
+# OIDC trusted publishing - no Personal Access Token is stored anywhere. The Marketplace
+# side has to allow it: a trusted publishing policy for this repository and this workflow
+# file, under the publisher in the Marketplace management page.
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    name: Verify and publish
+    # A real VS Code instance is needed for the integration tests, which is why this is
+    # the same runner the CI workflow uses for them.
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token vsce exchanges for a Marketplace session
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Integration tests in a real VS Code
+        run: npm run test:integration
+
+      - name: The tag has to be the version being published
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "tag ${{ github.ref_name }} does not match package.json version $version"
+          }
+          Write-Host "publishing $version from tag ${{ github.ref_name }}"
+
+      # --githubBranch main: vsce infers the branch for relative links in the README, and
+      # its default is master, which this repository no longer has. Without it the images
+      # in the Marketplace page point at a branch that is gone.
+      - name: Publish to the Visual Studio Marketplace
+        run: npx --yes @vscode/vsce publish --oidc --githubBranch main
