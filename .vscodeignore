@@ -4,6 +4,7 @@
 .gitignore
 vsc-extension-quickstart.md
 out/src/test/**
+out/**/*.js.map
 src/**
 tsconfig.json
 tests/**
