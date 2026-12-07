@@ -25,7 +25,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -50,4 +50,4 @@ jobs:
       # its default is master, which this repository no longer has. Without it the images
       # in the Marketplace page point at a branch that is gone.
       - name: Publish to the Visual Studio Marketplace
-        run: npx --yes @vscode/vsce publish --oidc --githubBranch main
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --githubBranch main
