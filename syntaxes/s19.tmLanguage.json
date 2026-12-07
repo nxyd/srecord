@@ -1,88 +1,115 @@
 {
 	"$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
 	"name": "SRecord",
+	"scopeName": "text.s19",
 	"patterns": [
 		{
-			"match": "^(S0)([0-9A-Fa-f]{2})(0000)([0-9A-Fa-f]*?)([0-9A-Fa-f]{2})$",
+			"comment": "Capture exactly the bytes declared by the count, leaving any suffix plain. The atomic groups detect the bits of each count digit in descending order. The conditional groups consume that many hex pairs, from 128 bytes down to 1. Capture 1 is the complete record; captures 2 to 9 only carry the count bits.",
+			"match": "(?x) ^ ( [Ss] (?i) (?! [0159]0[0-2] | [268]0[0-3] | [37]0[0-4] ) [012356789] \n  (?> (?=([89a-f])) | ) (?> (?=([4-7c-f])) | ) (?> (?=([2367abef])) | ) (?> (?=([13579bdf])) | ) [0-9a-f] \n  (?> (?=([89a-f])) | ) (?> (?=([4-7c-f])) | ) (?> (?=([2367abef])) | ) (?> (?=([13579bdf])) | ) [0-9a-f] \n  (?(2)[0-9a-f]{256}) (?(3)[0-9a-f]{128}) (?(4)[0-9a-f]{64}) (?(5)[0-9a-f]{32}) \n  (?(6)[0-9a-f]{16}) (?(7)[0-9a-f]{8}) (?(8)[0-9a-f]{4}) (?(9)[0-9a-f]{2}) )",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"5": { "name": "entity.name.class" }
+				"1": { "patterns": [{ "include": "#complete-record" }] }
 			}
 		},
 		{
-			"match": "^(S1)([0-9A-Fa-f]{2})([0-9A-Fa-f]{2}{2})([0-9A-Fa-f]*?)([0-9A-Fa-f]{2})$",
+			"comment": "On an incomplete record, keep the complete address and data bytes up to the first broken byte. The minimum count is the number of address bytes plus the checksum.",
+			"match": "^((?:(s)|S)[0159])((0[0-2])|[0-9A-Fa-f]{2})((?:[0-9A-Fa-f]{2}){0,2})((?:[0-9A-Fa-f]{2})*)",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"5": { "name": "entity.name.class" }
+				"1": { "name": "keyword.other.record-type.srecord" },
+				"2": { "name": "invalid.illegal.start-code.srecord" },
+				"3": { "name": "constant.numeric.hex.byte-count.srecord" },
+				"4": { "name": "invalid.illegal.byte-count.srecord" },
+				"5": { "name": "variable.other.address.srecord" },
+				"6": { "name": "string.unquoted.data.srecord" }
 			}
 		},
 		{
-			"match": "^(S2)([0-9A-Fa-f]{2})([0-9A-Fa-f]{2}{3})([0-9A-Fa-f]*?)([0-9A-Fa-f]{2})$",
+			"match": "^((?:(s)|S)[268])((0[0-3])|[0-9A-Fa-f]{2})((?:[0-9A-Fa-f]{2}){0,3})((?:[0-9A-Fa-f]{2})*)",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"5": { "name": "entity.name.class" }
+				"1": { "name": "keyword.other.record-type.srecord" },
+				"2": { "name": "invalid.illegal.start-code.srecord" },
+				"3": { "name": "constant.numeric.hex.byte-count.srecord" },
+				"4": { "name": "invalid.illegal.byte-count.srecord" },
+				"5": { "name": "variable.other.address.srecord" },
+				"6": { "name": "string.unquoted.data.srecord" }
 			}
 		},
 		{
-			"match": "^(S3)([0-9A-Fa-f]{2})([0-9A-Fa-f]{2}{4})([0-9A-Fa-f]*?)([0-9A-Fa-f]{2})$",
+			"match": "^((?:(s)|S)[37])((0[0-4])|[0-9A-Fa-f]{2})((?:[0-9A-Fa-f]{2}){0,4})((?:[0-9A-Fa-f]{2})*)",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"5": { "name": "entity.name.class" }
+				"1": { "name": "keyword.other.record-type.srecord" },
+				"2": { "name": "invalid.illegal.start-code.srecord" },
+				"3": { "name": "constant.numeric.hex.byte-count.srecord" },
+				"4": { "name": "invalid.illegal.byte-count.srecord" },
+				"5": { "name": "variable.other.address.srecord" },
+				"6": { "name": "string.unquoted.data.srecord" }
 			}
 		},
 		{
-			"match": "^(S5)(03)([0-9A-Fa-f]{2}{2})([0-9A-Fa-f]{2})$",
+			"match": "^([Ss](?:4|[^0-9\\r\\n]|(?=\\r?$)))",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"4": { "name": "entity.name.class" }
+				"1": { "name": "invalid.illegal.record-type.srecord" }
 			}
 		},
 		{
-			"match": "^(S6)(04)([0-9A-Fa-f]{2}{3})([0-9A-Fa-f]{2})$",
+			"comment": "A complete hexadecimal count has already matched one of the record rules. Mark the characters present in a malformed or incomplete count.",
+			"match": "^((?:(s)|S)[012356789])([^\\r\\n]{1,2})?",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"4": { "name": "entity.name.class" }
+				"1": { "name": "keyword.other.record-type.srecord" },
+				"2": { "name": "invalid.illegal.start-code.srecord" },
+				"3": { "name": "invalid.illegal.byte-count.srecord" }
 			}
 		},
 		{
-			"match": "^(S7)(05)([0-9A-Fa-f]{2}{4})([0-9A-Fa-f]{2})$",
+			"match": "^([^\\S\\r\\n]+)",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"4": { "name": "entity.name.class" }
+				"1": { "name": "invalid.illegal.indentation.srecord" }
 			}
 		},
 		{
-			"match": "^(S8)(04)([0-9A-Fa-f]{2}{3})([0-9A-Fa-f]{2})$",
+			"match": "^([^Ss\\s])",
 			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"4": { "name": "entity.name.class" }
-			}
-		},
-		{
-			"match": "^(S9)(03)([0-9A-Fa-f]{2}{2})([0-9A-Fa-f]{2})$",
-			"captures": {
-				"1": { "name": "keyword" },
-				"2": { "name": "constant.numeric" },
-				"3": { "name": "variable.parameter" },
-				"4": { "name": "entity.name.class" }
+				"1": { "name": "invalid.illegal.start-code.srecord" }
 			}
 		}
 	],
-	"scopeName": "text.s19"
+	"repository": {
+		"complete-record": {
+			"comment": "The outer capture guarantees the declared number of hex bytes. Split it by address width and reserve the final two characters for the checksum.",
+			"patterns": [
+				{
+					"match": "^((?:(s)|S)[0159])(..)(.{4})(.*)(..)$",
+					"captures": {
+						"1": { "name": "keyword.other.record-type.srecord" },
+						"2": { "name": "invalid.illegal.start-code.srecord" },
+						"3": { "name": "constant.numeric.hex.byte-count.srecord" },
+						"4": { "name": "variable.other.address.srecord" },
+						"5": { "name": "string.unquoted.data.srecord" },
+						"6": { "name": "entity.name.class.checksum.srecord" }
+					}
+				},
+				{
+					"match": "^((?:(s)|S)[268])(..)(.{6})(.*)(..)$",
+					"captures": {
+						"1": { "name": "keyword.other.record-type.srecord" },
+						"2": { "name": "invalid.illegal.start-code.srecord" },
+						"3": { "name": "constant.numeric.hex.byte-count.srecord" },
+						"4": { "name": "variable.other.address.srecord" },
+						"5": { "name": "string.unquoted.data.srecord" },
+						"6": { "name": "entity.name.class.checksum.srecord" }
+					}
+				},
+				{
+					"match": "^((?:(s)|S)[37])(..)(.{8})(.*)(..)$",
+					"captures": {
+						"1": { "name": "keyword.other.record-type.srecord" },
+						"2": { "name": "invalid.illegal.start-code.srecord" },
+						"3": { "name": "constant.numeric.hex.byte-count.srecord" },
+						"4": { "name": "variable.other.address.srecord" },
+						"5": { "name": "string.unquoted.data.srecord" },
+						"6": { "name": "entity.name.class.checksum.srecord" }
+					}
+				}
+			]
+		}
+	}
 }

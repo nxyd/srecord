@@ -10,6 +10,24 @@ This extension is based upon keroc's Intel HEX format extension(https://github.c
 
 ### Color syntax
 
+A record is coloured field by field. Every scope name ends in `.srecord`, so a theme can
+address this grammar alone: the record type (`keyword.other.record-type.srecord`), the
+byte count (`constant.numeric.hex.byte-count.srecord`), the address, or the record count
+of an S5 or S6 (`variable.other.address.srecord`), the data
+(`string.unquoted.data.srecord`) and the checksum (`entity.name.class.checksum.srecord`).
+
+A record whose start code is a lowercase `s` is coloured as the record it is - the
+extension reads it and the repair writes it back with the `S` the format has - and only
+the start code itself is marked `invalid.illegal.start-code.srecord`.
+
+Incomplete records keep the highlighting for complete address and data bytes up to the
+first broken byte. The grammar marks invalid record types, malformed or undersized byte
+counts, leading whitespace and stray start characters with `invalid.illegal` scopes.
+
+The byte count determines where the checksum is highlighted. Trailing characters stay
+uncoloured, including extra hexadecimal digits. The Problems panel reports checksum
+values that fail validation, truncated records and trailing characters.
+
 ### Recognised file types
 
 Files with any of these extensions open as S-record files: `.s19`, `.s28`, `.s37`,
